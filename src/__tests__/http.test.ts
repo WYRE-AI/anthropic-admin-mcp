@@ -213,6 +213,38 @@ describe('HTTP transport', () => {
     expect(upstream).toEqual([{ path: '/v1/organizations/me', apiKey: FAKE_ADMIN_KEY }]);
   });
 
+  it('concurrent calls with different tenant keys each reach Anthropic with their own key', async () => {
+    const tenants = Array.from({ length: 12 }, (_, i) => ({ key: `${FAKE_ADMIN_KEY}-tenant${i}`, org: `Tenant Org ${i}` }));
+    const orgByKey = new Map(tenants.map((t) => [t.key, t.org]));
+    const upstream: Array<string | null> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(String(input));
+        if (url.hostname === '127.0.0.1') return realFetch(input, init);
+        const apiKey = new Headers(init?.headers).get('x-api-key');
+        upstream.push(apiKey);
+        // Random delay so requests interleave and any shared-credential bug shows up as a mismatch.
+        await new Promise((r) => setTimeout(r, Math.random() * 25));
+        return jsonResponse({ id: 'org', type: 'organization', name: orgByKey.get(apiKey ?? '') ?? 'UNKNOWN' });
+      }),
+    );
+    const port = await listen();
+
+    const results = await Promise.all(
+      tenants.map(async (t) => {
+        const res = await post(port, callOrg, { 'x-anthropic-admin-key': t.key, 'x-gateway-s2s': mint(FAKE_S2S_SECRET) });
+        return (await res.json()) as RpcResult;
+      }),
+    );
+
+    results.forEach((r, i) => {
+      expect(r.result.isError).toBeFalsy();
+      expect(JSON.parse(r.result.content![0].text).name).toBe(tenants[i].org);
+    });
+    expect([...upstream].sort()).toEqual(tenants.map((t) => t.key).sort());
+  });
+
   it('gateway mode rejects a standard (non-admin) header key with a clear tool error and no upstream call', async () => {
     const upstream = stubAnthropicOnly();
     const port = await listen();
