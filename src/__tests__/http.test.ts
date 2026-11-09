@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import type { Server } from 'node:http';
+import { request, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveCredentials } from '../client.js';
@@ -156,6 +156,21 @@ describe('HTTP transport', () => {
     const body = await res.text();
     expect(JSON.parse(body)).toMatchObject({ status: 'ok', mode: 'gateway' });
     expect(body).not.toMatch(/sk-ant/);
+  });
+
+  it('answers 400 to a request target that does not parse as a URL, and keeps serving', async () => {
+    const port = await listen();
+    // fetch() cannot send this raw target; new URL('//h:99999/', base) throws (port out of range).
+    const status = await new Promise<number | undefined>((resolve, reject) => {
+      const req = request({ host: '127.0.0.1', port, path: '//h:99999/', method: 'GET' }, (res) => {
+        res.resume();
+        resolve(res.statusCode);
+      });
+      req.on('error', reject);
+      req.end();
+    });
+    expect(status).toBe(400);
+    expect((await realFetch(`http://127.0.0.1:${port}/health`)).status).toBe(200);
   });
 
   it('rejects /mcp without a valid S2S header', async () => {

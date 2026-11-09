@@ -11,7 +11,16 @@ Released versions are appended by semantic-release from Conventional Commits.
 ### Fixed
 
 - Oversized list pages no longer lose their pagination cursors. Output used to be cut at the character cap from the end, which dropped `has_more`, `next_page`, `first_id`, and `last_id` (the vendor sends them after `data`). Now items are dropped from the end of `data` until the page fits, every other top-level field is kept, and the response adds `truncated`, `returned_items`, `total_items_in_page`, and a `truncation_hint` to request a smaller `limit`. Text truncation is only the fallback when even an empty `data` does not fit. Redaction still runs before the size is measured.
+- A list page whose first item alone is over the cap no longer comes back as an empty page with a "smaller limit" hint that cannot help. `data` is empty and `truncated_first_item` holds the start of that item's redacted JSON text, cut short; the hint says why, and the cursor fields are kept.
+- The HTTP transport answers 400 to a request target that does not parse as a URL (for example `//h:99999/`). It used to throw inside the async request listener, an unhandled rejection that could stop the process.
 - `limit` on the Messages usage report is capped per `bucket_width` (1d: 31, 1h: 168, 1m: 1440) instead of a flat 1440, so a daily report no longer sends `limit=1440`. The cost report uses the same per-bucket cap (1d: 31). Tool descriptions state the per-bucket maxima, analytics' 1000-row limit, and the 24-hour range limit for 1m analytics buckets.
+
+### Security
+
+- Text redaction is linear in its input. The JWT regex retried from every `eyJ` of a long token run, so 1M characters of `-eyJ` repeated took about 300 s to redact (one tool response or log line could stall the event loop). JWT, `sk-ant-` key, and `Bearer` detection are now single forward scans with no unbounded regex repeats, and they take about 10 to 45 ms on 4M-character hostile inputs and about 1.3 s at most on 32M-character ones. The old `sk-ant-` and JWT regexes also threw `RangeError` (regex stack overflow) on runs of about 8M characters; the scans do not.
+- A JWT glued directly after an `sk-ant-` run (`sk-ant-<jwt>`, `<key><jwt>`, `<key>-<jwt>`) is now redacted in full. The key pass ran first and took the JWT header as part of the key, so the JWT pass no longer saw an `eyJ` and left `[REDACTED].<payload>.<signature>`. The key, `Bearer`, and JWT detectors now each report ranges of the same text and overlapping ranges merge into one redaction, so no detector's match can hide a secret from another.
+- JWTs glued together (`<jwt><jwt>`), or following another `eyJ...` segment, are now redacted in full; the regex left the second token's payload and signature visible. A JWT glued to the end of other text is redacted from its `eyJ`, and the text before it is kept.
+- Page shrinking redacts the page fields and each item once, then only joins redacted slices, instead of redacting the whole page again at each binary-search step.
 
 ## [1.0.0] - 2026-11-09
 

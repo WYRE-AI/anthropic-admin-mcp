@@ -61,6 +61,24 @@ describe('truncation keeps pagination intact', () => {
     expect(out).toMatch(/\[truncated: \d+ more characters omitted/);
   });
 
+  it('shows a first item too big for the cap as clearly-marked truncated text, keeping the cursors', () => {
+    const body = { data: [{ id: 'big', blob: 'x'.repeat(CAP * 2) }, { id: 'small' }], has_more: true, last_id: 'small' };
+    const out = renderSafe(body, CAP);
+    expect(out.length).toBeLessThanOrEqual(CAP);
+    expect(out.length).toBeGreaterThan(CAP - 10); // the cut text fills the room left
+    const parsed = JSON.parse(out);
+    expect(parsed).toMatchObject({ has_more: true, last_id: 'small', truncated: true, returned_items: 0, total_items_in_page: 2, data: [] });
+    expect(parsed.truncated_first_item).toMatch(/^\{"id":"big","blob":"x+$/);
+    expect(parsed.truncation_hint).toMatch(/first item alone is \d+ characters/);
+  });
+
+  it('cuts an oversized first item only after redacting it', () => {
+    const body = { data: [{ id: 'big', note: `${FAKE_ADMIN_KEY} ${'x'.repeat(CAP * 2)}` }], has_more: false };
+    const out = renderSafe(body, CAP, [FAKE_ADMIN_KEY]);
+    expect(out).not.toContain(FAKE_ADMIN_KEY);
+    expect(JSON.parse(out).truncated_first_item).toContain('[REDACTED]');
+  });
+
   it('string-truncates responses with no data array', () => {
     const out = renderSafe({ id: 'org_1', blob: 'x'.repeat(CAP * 2) }, CAP);
     expect(out).toMatch(/\[truncated: \d+ more characters omitted/);
