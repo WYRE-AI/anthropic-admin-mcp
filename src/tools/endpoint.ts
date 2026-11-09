@@ -5,7 +5,9 @@
  * - each `{name}` in the path is a required ID, validated and percent-encoded;
  * - array params go on the wire in bracket form (`roles[]=a&roles[]=b`);
  * - `wire` renames a param on the wire (`created_at_gte` -> `created_at[gte]`);
- * - integers above `maximum` are capped to the vendor maximum.
+ * - integers above `maximum` are capped to the vendor maximum; with
+ *   `maximumBy`, the maximum depends on another argument (e.g. `limit` per
+ *   `bucket_width`).
  */
 import type { Tool, ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
 import { adminGet, type QueryValue } from '../client.js';
@@ -19,9 +21,19 @@ type Common = { description: string; required?: boolean };
 
 export type StringParam = Common & { type: 'string'; enum?: readonly string[]; wire?: string };
 
+/** A maximum that depends on another enum argument, e.g. `limit` per `bucket_width`. */
+export interface MaximumBy {
+  param: string;
+  /** Value `param` takes when the caller omits it (the vendor default). */
+  default: string;
+  caps: Readonly<Record<string, number>>;
+}
+
+export type IntegerParam = Common & { type: 'integer'; minimum: number; maximum?: number; maximumBy?: MaximumBy };
+
 export type Param =
   | StringParam
-  | (Common & { type: 'integer'; minimum: number; maximum?: number })
+  | IntegerParam
   | (Common & { type: 'boolean' })
   | (Common & { type: 'array'; enum?: readonly string[] });
 
@@ -44,8 +56,10 @@ function schemaFor(p: Param): Record<string, object | string | number> {
   switch (p.type) {
     case 'string':
       return { type: 'string', description: p.description, ...(p.enum ? { enum: [...p.enum] } : { maxLength: MAX_STRING }) };
-    case 'integer':
-      return { type: 'integer', description: p.description, minimum: p.minimum, ...(p.maximum !== undefined ? { maximum: p.maximum } : {}) };
+    case 'integer': {
+      const maximum = p.maximumBy ? Math.max(...Object.values(p.maximumBy.caps)) : p.maximum;
+      return { type: 'integer', description: p.description, minimum: p.minimum, ...(maximum !== undefined ? { maximum } : {}) };
+    }
     case 'boolean':
       return { type: 'boolean', description: p.description };
     case 'array':
@@ -66,7 +80,15 @@ function checkString(value: unknown, key: string, allowed?: readonly string[]): 
   return s;
 }
 
-function queryValue(key: string, p: Param, value: unknown): QueryValue | undefined {
+/** The cap for an integer param on this call: per `maximumBy` value when set, else the flat `maximum`. */
+function maximumFor(p: IntegerParam, args: ToolArgs): number | undefined {
+  if (!p.maximumBy) return p.maximum;
+  const { param, default: fallback, caps } = p.maximumBy;
+  const chosen = args[param];
+  return caps[typeof chosen === 'string' ? chosen.trim() : fallback];
+}
+
+function queryValue(key: string, p: Param, value: unknown, args: ToolArgs): QueryValue | undefined {
   switch (p.type) {
     case 'string':
       return checkString(value, key, p.enum);
@@ -74,7 +96,8 @@ function queryValue(key: string, p: Param, value: unknown): QueryValue | undefin
       const n = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
       if (typeof n !== 'number' || !Number.isInteger(n)) throw new ArgumentError(`"${key}" must be an integer.`);
       if (n < p.minimum) throw new ArgumentError(`"${key}" must be at least ${p.minimum}.`);
-      return p.maximum !== undefined ? Math.min(n, p.maximum) : n;
+      const maximum = maximumFor(p, args);
+      return maximum !== undefined ? Math.min(n, maximum) : n;
     }
     case 'boolean':
       if (typeof value !== 'boolean') throw new ArgumentError(`"${key}" must be true or false.`);
@@ -101,6 +124,15 @@ export function endpointTool(spec: Endpoint): ToolDef {
     throw new Error(`${spec.name}: pathParams must match the placeholders in ${spec.path}.`);
   }
   const query = spec.query ?? {};
+  for (const [key, p] of Object.entries(query)) {
+    if (p.type === 'integer' && p.maximumBy) {
+      const by = query[p.maximumBy.param];
+      const values = by?.type === 'string' ? by.enum : undefined;
+      if (!values || !values.every((v) => p.maximumBy!.caps[v] !== undefined) || p.maximumBy.caps[p.maximumBy.default] === undefined) {
+        throw new Error(`${spec.name}: ${key}.maximumBy needs a cap for every value of enum param "${p.maximumBy.param}" and its default.`);
+      }
+    }
+  }
 
   const properties: Record<string, object> = {};
   for (const [key, description] of Object.entries(pathParams)) properties[key] = { type: 'string', minLength: 1, maxLength: 256, description };
@@ -126,7 +158,7 @@ export function endpointTool(spec: Endpoint): ToolDef {
           if (p.required) throw new ArgumentError(`"${key}" is required.`);
           continue;
         }
-        params[wireName(key, p)] = queryValue(key, p, value);
+        params[wireName(key, p)] = queryValue(key, p, value, args);
       }
       return adminGet(creds, { path, query: params, beta: spec.beta });
     },

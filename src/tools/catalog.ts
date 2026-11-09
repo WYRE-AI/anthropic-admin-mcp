@@ -26,6 +26,19 @@ function limit(maximum: number | undefined, note = ''): Param {
   return { type: 'integer', minimum: 1, maximum, description: `${range}.${note ? ` ${note}` : ''}` };
 }
 
+/** Vendor `limit` maxima per bucket_width (time buckets per page). */
+const BUCKET_LIMITS = { '1d': 31, '1h': 168, '1m': 1440 } as const;
+
+function bucketLimit(caps: Readonly<Record<string, number>>, defaults: string): Param {
+  const maxima = Object.entries(caps).map(([width, max]) => `${width}: ${max}`).join(', ');
+  return {
+    type: 'integer',
+    minimum: 1,
+    maximumBy: { param: 'bucket_width', default: '1d', caps },
+    description: `Number of time buckets per page. The maximum depends on bucket_width (${maxima}); larger values are capped to the maximum for the chosen bucket_width. ${defaults}`,
+  };
+}
+
 function cursorPaging(max: number, note = ''): Record<string, Param> {
   return { after_id: afterId, before_id: beforeId, limit: limit(max, note) };
 }
@@ -50,8 +63,12 @@ function analyticsQuery(orderBy: readonly string[], groupBy: readonly string[]):
   return {
     starting_at: { type: 'string', required: true, description: 'Start of the range (RFC 3339). Must be within the last 365 days; at most 31 days per call.' },
     ending_at: rfc3339('End of the range (exclusive); required when time_bucket_width is set'),
-    time_bucket_width: { type: 'string', enum: ['1d', '1h', '1m'], description: 'Bucket size for a time series. Omit to get totals for the whole range.' },
-    limit: limit(1000),
+    time_bucket_width: {
+      type: 'string',
+      enum: ['1d', '1h', '1m'],
+      description: 'Bucket size for a time series. Omit to get totals for the whole range. With 1m the range may span at most 24 hours.',
+    },
+    limit: limit(1000, 'Rows, not time buckets, for every time_bucket_width. Default 20.'),
     page,
     order: { type: 'string', enum: ['asc', 'desc'], description: 'Sort direction.' },
     order_by: { type: 'string', enum: orderBy, description: 'Field to sort by.' },
@@ -174,7 +191,7 @@ const ENDPOINTS: Endpoint[] = [
       starting_at: rfc3339('Start of the range (inclusive)', true),
       ending_at: rfc3339('End of the range (exclusive)'),
       bucket_width: { type: 'string', enum: ['1d', '1h', '1m'], description: 'Bucket size. Default 1d.' },
-      limit: limit(1440, 'Number of buckets; the vendor maximum depends on bucket_width (1d: 31, 1h: 168, 1m: 1440).'),
+      limit: bucketLimit(BUCKET_LIMITS, 'Default 7 (1d), 24 (1h), or 60 (1m).'),
       page,
       group_by: {
         type: 'array',
@@ -202,7 +219,7 @@ const ENDPOINTS: Endpoint[] = [
       ending_at: rfc3339('End of the range (exclusive)'),
       bucket_width: { type: 'string', enum: ['1d'], description: 'Bucket size. Only 1d is supported.' },
       group_by: { type: 'array', enum: ['description', 'workspace_id'], description: 'Break cost down by these dimensions.' },
-      limit: limit(31, 'Number of daily buckets.'),
+      limit: bucketLimit({ '1d': BUCKET_LIMITS['1d'] }, 'Default 7.'),
       page,
     },
   },
@@ -213,7 +230,7 @@ const ENDPOINTS: Endpoint[] = [
     path: '/v1/organizations/usage_report/claude_code',
     query: {
       starting_at: { type: 'string', required: true, description: 'The UTC day to report, as YYYY-MM-DD.' },
-      limit: limit(1000),
+      limit: limit(1000, 'Default 20.'),
       page,
     },
   },
