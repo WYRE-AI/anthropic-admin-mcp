@@ -148,6 +148,19 @@ function hostAllowed(req: IncomingMessage, allowed: ReadonlySet<string> | null):
   return allowed.has(withoutPort);
 }
 
+/**
+ * Path of the request target, or undefined when it does not parse. Never
+ * throws: the request listener is async, so a throw here (e.g. from the
+ * target "//h:99999/") would be an unhandled rejection that kills the process.
+ */
+function requestPath(req: IncomingMessage): string | undefined {
+  try {
+    return new URL(req.url || '/', 'http://localhost').pathname;
+  } catch {
+    return undefined;
+  }
+}
+
 class BodyTooLargeError extends Error {}
 
 async function readJsonBody(req: IncomingMessage): Promise<unknown> {
@@ -183,7 +196,11 @@ export async function startHttpServer(config: HttpConfig = resolveHttpConfig()):
   const toolset = getDefaultToolset();
 
   const httpServer = createHttpServer(async (req, res) => {
-    const pathname = new URL(req.url || '/', 'http://localhost').pathname;
+    const pathname = requestPath(req);
+    if (pathname === undefined) {
+      sendJson(res, 400, { error: 'Bad request: malformed request target.' });
+      return;
+    }
 
     if (pathname === '/health') {
       // Liveness only: unauthenticated, reads no credentials.
