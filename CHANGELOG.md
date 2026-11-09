@@ -22,5 +22,7 @@ Released versions are appended by semantic-release from Conventional Commits.
 - Redirects are never followed (`redirect: "manual"`; any 3xx is an error).
 - Only keys starting with `sk-ant-admin` are accepted; anything else is refused before any request with a clear "not an Anthropic Admin key" error.
 - Gateway mode (`AUTH_MODE=gateway`) reads the key only from `X-Anthropic-Admin-Key` and never from the environment; the process is locked to gateway mode once the HTTP server starts. stdio reads `ANTHROPIC_ADMIN_KEY`.
-- The key is redacted from tool output, tool errors, and logs (exact match plus any full-length `sk-ant-` key).
+- The key is redacted from tool output, tool errors, and logs (exact match on the env key and the per-request gateway key, plus any full-length `sk-ant-` key).
+- Upstream bodies are capped at 4 MiB by default (`ANTHROPIC_ADMIN_MAX_UPSTREAM_BYTES`), and tool output is serialized compactly before truncation.
+- CI installs dependencies with `npm ci --ignore-scripts`, and checkouts use `persist-credentials: false`.
 - HTTP transport preserves the fleet contract: `X-Gateway-S2S` verification, fail-closed `CONDUIT_S2S_SECRET` (32+ characters, no placeholders), `X-Conduit-Tool-Tiers` can only narrow the tool set (empty header = zero tools), 1 MiB request cap, bounded upstream bodies.

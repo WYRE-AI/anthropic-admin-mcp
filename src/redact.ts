@@ -57,6 +57,6 @@ export function truncate(text: string, maxChars: number): string {
 
 /** Serializes, redacts, then truncates. The single exit path for tool output. */
 export function renderSafe(value: unknown, maxChars: number, knownSecrets: readonly (string | undefined)[] = []): string {
-  const text = typeof value === 'string' ? value : (JSON.stringify(redactValue(value), null, 2) ?? 'null');
+  const text = typeof value === 'string' ? value : (JSON.stringify(redactValue(value)) ?? 'null');
   return truncate(redactText(text, knownSecrets), maxChars);
 }

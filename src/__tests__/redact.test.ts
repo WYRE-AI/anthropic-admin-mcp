@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { maxUpstreamBytes } from '../config.js';
 import { redactText, redactValue, REDACTED, renderSafe } from '../redact.js';
 import { FAKE_ADMIN_KEY } from './helpers.js';
 
@@ -30,6 +31,15 @@ describe('redaction', () => {
       api_key: REDACTED,
       nested: [{ password: REDACTED }],
     });
+  });
+
+  it('serializes tool output compactly (no pretty-print whitespace counted against the cap)', () => {
+    expect(renderSafe({ data: [{ id: 'a' }], has_more: false }, 10_000)).toBe('{"data":[{"id":"a"}],"has_more":false}');
+  });
+
+  it('caps upstream bodies at 4 MiB by default', () => {
+    delete process.env.ANTHROPIC_ADMIN_MAX_UPSTREAM_BYTES;
+    expect(maxUpstreamBytes()).toBe(4 * 1024 * 1024);
   });
 
   it('redacts before truncating so a key cannot survive as a prefix', () => {

@@ -26,6 +26,11 @@ export function runWithCredentials<T>(creds: AnthropicAdminCredentials, fn: () =
   return credentialStore.run(creds, fn);
 }
 
+/** The per-request (gateway) key in scope, if any. Used by the logger to redact it exactly. */
+export function scopedAdminKey(): string | undefined {
+  return credentialStore.getStore()?.adminKey.trim() || undefined;
+}
+
 /** Per-request credentials if in scope; otherwise ANTHROPIC_ADMIN_KEY, except in gateway mode, which never reads env. */
 export function resolveCredentials(): AnthropicAdminCredentials {
   const scoped = credentialStore.getStore();

@@ -5,6 +5,7 @@ import { resolveCredentials, runWithCredentials } from '../client.js';
 import { lockGatewayMode, resetGatewayLock } from '../config.js';
 import { createServer } from '../server.js';
 import { getDefaultToolset } from '../tools/index.js';
+import { logger } from '../utils/logger.js';
 import { VERSION } from '../version.js';
 import {
   always,
@@ -179,6 +180,19 @@ describe('the admin key never leaks', () => {
     const res = await runWithCredentials({ adminKey: FULL_LOOKING_KEY }, () => getDefaultToolset().dispatch(ORG, {}));
     expect(textOf(res)).not.toContain(FULL_LOOKING_KEY);
     expect(logged()).not.toContain(FULL_LOOKING_KEY);
+  });
+
+  it('the logger redacts the per-request gateway key even when it is too short to match the key pattern', () => {
+    // 'sk-ant-admin-gw-key9' is a valid prefix but below the 20-char shape rule, so only exact-match redaction catches it.
+    const SHORT_GATEWAY_KEY = 'sk-ant-admin-gw-key9';
+    lockGatewayMode();
+    delete process.env.ANTHROPIC_ADMIN_KEY;
+    runWithCredentials({ adminKey: SHORT_GATEWAY_KEY }, () => {
+      logger.warn(`message with ${SHORT_GATEWAY_KEY}`, { echoed: SHORT_GATEWAY_KEY });
+    });
+    expect(logSpy).toHaveBeenCalled();
+    expect(logged()).not.toContain(SHORT_GATEWAY_KEY);
+    expect(logged()).toContain('[REDACTED]');
   });
 
   it('an unexpected internal error never echoes raw error text', async () => {

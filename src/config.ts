@@ -50,7 +50,7 @@ export function maxResponseChars(): number {
 
 /** Upper bound on any upstream response body, enforced while streaming and before parsing, redaction, or truncation. */
 export function maxUpstreamBytes(): number {
-  return positiveInt(process.env.ANTHROPIC_ADMIN_MAX_UPSTREAM_BYTES, 16 * 1024 * 1024, 128 * 1024 * 1024);
+  return positiveInt(process.env.ANTHROPIC_ADMIN_MAX_UPSTREAM_BYTES, 4 * 1024 * 1024, 128 * 1024 * 1024);
 }
 
 export type AuthMode = 'gateway' | 'env';

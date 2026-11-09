@@ -1,3 +1,4 @@
+import { scopedAdminKey } from '../client.js';
 import { ADMIN_KEY_ENV } from '../config.js';
 import { redactText } from '../redact.js';
 
@@ -22,7 +23,8 @@ function log(level: LogLevel, message: string, context?: unknown): void {
     }
     line += ` ${contextStr}`;
   }
-  console.error(redactText(line, [process.env[ADMIN_KEY_ENV]?.trim()]));
+  // Redact both the env key (stdio/env mode) and the per-request gateway key in scope.
+  console.error(redactText(line, [process.env[ADMIN_KEY_ENV]?.trim(), scopedAdminKey()]));
 }
 
 export const logger = {

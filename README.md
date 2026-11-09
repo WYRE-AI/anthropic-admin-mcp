@@ -67,7 +67,7 @@ All tools are tier `read`, and `read` is the default (`ANTHROPIC_ADMIN_TOOL_TIER
 | `MCP_ALLOW_INSECURE_DEV` | unset | `1` = local development without S2S; binds 127.0.0.1 only. |
 | `ANTHROPIC_ADMIN_REQUEST_TIMEOUT_MS` | `30000` | Upstream request timeout (max 120000). |
 | `ANTHROPIC_ADMIN_MAX_RESPONSE_CHARS` | `60000` | Tool output cap (redacted first, then truncated). |
-| `ANTHROPIC_ADMIN_MAX_UPSTREAM_BYTES` | `16777216` | Upstream body cap, enforced while streaming. |
+| `ANTHROPIC_ADMIN_MAX_UPSTREAM_BYTES` | `4194304` (4 MiB) | Upstream body cap, enforced while streaming (max 128 MiB). |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error`. Logs go to stderr and are redacted. |
 
 See [`.env.example`](.env.example).
