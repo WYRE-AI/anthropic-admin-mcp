@@ -1,7 +1,7 @@
 {
   "name": "@wyre-ai/anthropic-admin-mcp",
   "version": "0.1.0",
-  "description": "Read-only MCP server for the Anthropic Admin API, focused on MSP seat, key, and spend inventory.",
+  "description": "Read-only MCP server for the Anthropic Admin API: seat, API key, usage, spend, and audit inventory for MSPs.",
   "type": "module",
   "main": "./dist/index.js",
   "bin": {
@@ -10,6 +10,11 @@
   "files": [
     "dist"
   ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/WYRE-AI/anthropic-admin-mcp"
+  },
+  "homepage": "https://github.com/WYRE-AI/anthropic-admin-mcp",
   "scripts": {
     "build": "tsup",
     "prebuild": "npm run clean",
@@ -27,10 +32,12 @@
   "keywords": [
     "anthropic",
     "anthropic-admin",
+    "claude",
     "mcp",
-    "msp"
+    "msp",
+    "model-context-protocol"
   ],
-  "author": "Aaron Sachs",
+  "author": "WYRE Technology",
   "license": "MIT",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2"

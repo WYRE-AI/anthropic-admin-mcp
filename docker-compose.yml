@@ -1,4 +1,8 @@
 services:
+  # Gateway mode. The Anthropic Admin key arrives per request on
+  # X-Anthropic-Admin-Key. This service sets no ANTHROPIC_ADMIN_KEY and loads
+  # no env_file, so a project .env cannot inject a static vendor key. Compose
+  # interpolates CONDUIT_S2S_SECRET from the shell.
   anthropic-admin-mcp:
     build: .
     ports:
