@@ -1,116 +1,173 @@
+/**
+ * The only path to the Anthropic Admin API. The host is a compile-time
+ * constant (never tenant-supplied), so there is no base-URL, host-allowlist,
+ * or DNS-pinning layer; what remains is the request contract:
+ * - GET only, fixed headers, redirect: "manual" and every 3xx is an error;
+ * - the URL is built from an already-encoded path and checked to stay on
+ *   https://api.anthropic.com at exactly that path;
+ * - response bodies are bounded while streaming;
+ * - vendor errors keep HTTP status, error type, message, and request_id.
+ */
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { isGatewayMode, maxUpstreamBytes } from './config.js';
-import { outboundFetch, outboundSignal, readBoundedText } from './egress.js';
-import { VERSION } from './version.js';
-import { AdminApiError, AdminAuthError, AdminKeyError, AdminNotFoundError, AdminPermissionError, AdminRateLimitError, MissingAdminKeyError } from './types.js';
-import type { AnthropicAdminCredentials } from './types.js';
 import { validateAdminKey } from './auth.js';
+import { ADMIN_KEY_ENV, isGatewayMode, maxUpstreamBytes, requestTimeoutMs } from './config.js';
+import { AdminApiError, AdminKeyError, ArgumentError, type AnthropicAdminCredentials } from './types.js';
+import { VERSION } from './version.js';
 
-const adminApiBaseUrl = 'https://api.anthropic.com';
+export const ANTHROPIC_API_BASE = 'https://api.anthropic.com';
+export const ANTHROPIC_VERSION = '2023-06-01';
+export const ANALYTICS_BETA = 'analytics-usage-cost-2026-08-24';
+
 const credentialStore = new AsyncLocalStorage<AnthropicAdminCredentials>();
+const callerSignal = new AsyncLocalStorage<AbortSignal>();
 
+/** Runs fn with per-request credentials (gateway mode: from X-Anthropic-Admin-Key). */
 export function runWithCredentials<T>(creds: AnthropicAdminCredentials, fn: () => T): T {
   return credentialStore.run(creds, fn);
 }
 
+/** Per-request credentials if in scope; otherwise ANTHROPIC_ADMIN_KEY, except in gateway mode, which never reads env. */
 export function resolveCredentials(): AnthropicAdminCredentials {
   const scoped = credentialStore.getStore();
   if (scoped) return scoped;
   if (isGatewayMode()) {
-    throw new MissingAdminKeyError('No Anthropic Admin key on this request. Gateway mode requires X-Anthropic-Admin-Key.');
+    throw new AdminKeyError('No Anthropic Admin key on this request. Gateway mode requires the X-Anthropic-Admin-Key header.');
   }
-  const adminKey = process.env.ANTHROPIC_ADMIN_ADMIN_KEY?.trim();
-  if (!adminKey) {
-    throw new MissingAdminKeyError('No Anthropic Admin key configured. Set ANTHROPIC_ADMIN_ADMIN_KEY.');
-  }
+  const adminKey = process.env[ADMIN_KEY_ENV]?.trim();
+  if (!adminKey) throw new AdminKeyError(`No Anthropic Admin key configured. Set ${ADMIN_KEY_ENV}.`);
   return { adminKey };
 }
 
-export function adminRequest(creds: AnthropicAdminCredentials, req: {
-  method?: 'GET';
-  path: string;
-  query?: Record<string, string | number | boolean | readonly string[] | undefined>;
-  beta?: boolean;
-}): Promise<unknown> {
-  const adminKey = validateAdminKey(creds.adminKey);
-  const url = new URL(adminApiBaseUrl);
-  url.pathname = req.path;
-  const query = new URLSearchParams();
-  for (const [key, value] of Object.entries(req.query ?? {})) {
-    if (value === undefined) continue;
-    if (Array.isArray(value)) {
-      for (const item of value) query.append(key, String(item));
-    } else {
-      query.append(key, String(value));
-    }
-  }
-  url.search = query.toString();
+/** Runs fn with the MCP request's cancellation signal, so upstream calls abort when the client cancels or disconnects. */
+export function runWithAbortSignal<T>(signal: AbortSignal | undefined, fn: () => T): T {
+  return signal ? callerSignal.run(signal, fn) : fn();
+}
 
+function requestSignal(): AbortSignal {
+  const timeout = AbortSignal.timeout(requestTimeoutMs());
+  const caller = callerSignal.getStore();
+  return caller ? AbortSignal.any([timeout, caller]) : timeout;
+}
+
+export type QueryValue = string | number | boolean | readonly string[];
+
+export interface AdminRequest {
+  /** Path with every dynamic segment already validated and percent-encoded. */
+  path: string;
+  /** Wire names as the vendor expects them, e.g. `roles[]` or `created_at[gte]`. Arrays repeat the key. */
+  query?: Record<string, QueryValue | undefined>;
+  /** Adds the analytics beta header (analytics usage/cost endpoints only). */
+  beta?: boolean;
+}
+
+export function buildUrl(path: string, query: AdminRequest['query'] = {}): URL {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) {
+    if (value === undefined) continue;
+    if (Array.isArray(value)) for (const item of value) params.append(key, item);
+    else params.append(key, String(value));
+  }
+  const qs = params.toString();
+  const url = new URL(`${path}${qs ? `?${qs}` : ''}`, ANTHROPIC_API_BASE);
+  if (url.origin !== ANTHROPIC_API_BASE || url.pathname !== path) {
+    throw new ArgumentError('Refusing to call a path outside the Anthropic Admin API.');
+  }
+  return url;
+}
+
+export async function adminGet(creds: AnthropicAdminCredentials, req: AdminRequest): Promise<unknown> {
+  const adminKey = validateAdminKey(creds.adminKey);
+  const url = buildUrl(req.path, req.query);
   const headers: Record<string, string> = {
     'x-api-key': adminKey,
-    'anthropic-version': '2023-06-01',
+    'anthropic-version': ANTHROPIC_VERSION,
     accept: 'application/json',
     'user-agent': `anthropic-admin-mcp/${VERSION}`,
   };
-  if (req.beta) headers['anthropic-beta'] = 'analytics-usage-cost-2026-08-24';
+  if (req.beta) headers['anthropic-beta'] = ANALYTICS_BETA;
 
-  return outboundFetch(url, {
-    method: 'GET',
-    headers,
-    redirect: 'manual',
-    signal: outboundSignal(false),
-  }).then(async (res) => {
-      if (res.status >= 300 && res.status < 400) {
-        await res.body?.cancel().catch(() => undefined);
-        throw new AdminApiError(`Anthropic Admin redirected ${req.path} (HTTP ${res.status}); refusing to follow.`, res.status);
-      }
-      if (!res.ok) {
-        const error = await errorPayload(res);
-        if (res.status === 401 || res.status === 403) {
-          const errorDetail = error.requestId ? ` (request_id: ${error.requestId})` : '';
-          throw new AdminAuthError(`Anthropic Admin key is invalid or lacks permission (HTTP ${res.status}). ${error.message}${errorDetail}`);
-        }
-        if (res.status === 404) throw new AdminNotFoundError(`Anthropic Admin resource not found (HTTP 404). ${error.message}`);
-        if (res.status === 429) throw new AdminRateLimitError(`Anthropic Admin rate-limited the request (HTTP 429). ${error.message}`);
-        throw new AdminApiError(`Anthropic Admin API request failed (HTTP ${res.status}). ${error.message}`, res.status, error.requestId);
-      }
-      const text = await readBoundedText(res, maxUpstreamBytes(), `GET ${req.path}`);
-      if (!text) return null;
-      const contentType = res.headers.get('content-type') ?? '';
-      if (!contentType.includes('json')) return text;
-      try {
-        return JSON.parse(text) as unknown;
-      } catch {
-        throw new AdminApiError(`Anthropic Admin returned malformed JSON for GET ${req.path}.`);
-      }
-    });
-}
-
-async function errorPayload(res: Response): Promise<{ message: string; requestId?: string }> {
-  const body = await readBoundedText(res, 64 * 1024, 'an error response');
-  const data = parseErrorBody(body);
-  return { message: data.message || 'Anthropic Admin API returned an error.', requestId: data.requestId };
-}
-
-function parseErrorBody(body: string): { message: string; requestId?: string } {
+  let res: Response;
   try {
-    const parsed = JSON.parse(body) as { error?: { type?: string; message?: string }; request_id?: string };
-    return { message: parsed.error?.message ?? 'Anthropic Admin API returned an error.', requestId: parsed.request_id };
+    res = await fetch(url, { method: 'GET', headers, redirect: 'manual', signal: requestSignal() });
+  } catch (err) {
+    const aborted = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
+    throw new AdminApiError(
+      aborted ? 'The Anthropic Admin API request timed out or was cancelled.' : 'Could not reach the Anthropic Admin API (network error).',
+    );
+  }
+
+  if ((res.status >= 300 && res.status < 400) || res.type === 'opaqueredirect') {
+    await res.body?.cancel().catch(() => undefined);
+    throw new AdminApiError(`Anthropic Admin API answered GET ${req.path} with a redirect (HTTP ${res.status}); refusing to follow it.`, res.status);
+  }
+  if (!res.ok) throw await vendorError(res);
+
+  const text = await readBoundedText(res, maxUpstreamBytes());
+  if (!text) return null;
+  try {
+    return JSON.parse(text) as unknown;
   } catch {
-    return { message: body || 'Anthropic Admin API returned an error.' };
+    throw new AdminApiError(`Anthropic Admin API returned a non-JSON body for GET ${req.path}.`, res.status);
   }
 }
 
-export function formatAdminError(err: unknown): string {
-  if (err instanceof AdminAuthError) return err.message;
-  if (err instanceof AdminKeyError) return err.message;
-  if (err instanceof AdminNotFoundError) return `Anthropic Admin resource not found: ${err.message}`;
-  if (err instanceof AdminPermissionError) return err.message;
-  if (err instanceof AdminRateLimitError) return err.message;
-  if (err instanceof AdminApiError) {
-    const suffix = err.requestId ? ` (request_id: ${err.requestId})` : '';
-    return `${err.message}${suffix}`;
+const MAX_VENDOR_MESSAGE = 1000;
+
+async function vendorError(res: Response): Promise<AdminApiError> {
+  const body = await readBoundedText(res, 64 * 1024).catch(() => '');
+  let type: string | undefined;
+  let message: string | undefined;
+  let requestId: string | undefined;
+  try {
+    const parsed = JSON.parse(body) as { error?: { type?: unknown; message?: unknown }; request_id?: unknown };
+    if (typeof parsed.error?.type === 'string') type = parsed.error.type;
+    if (typeof parsed.error?.message === 'string') message = parsed.error.message;
+    if (typeof parsed.request_id === 'string') requestId = parsed.request_id;
+  } catch {
+    message = body.trim() || undefined;
   }
-  if (err instanceof Error) return err.message;
-  return 'Unexpected error while calling the Anthropic Admin API.';
+  requestId ??= res.headers.get('request-id') ?? undefined;
+
+  const status = res.status;
+  const hint =
+    status === 401 || status === 403
+      ? ': the Admin key is invalid or lacks permission for this endpoint'
+      : status === 404
+        ? ': resource not found'
+        : status === 429
+          ? ': rate limited'
+          : '';
+  const retryAfter = status === 429 ? Number.parseInt(res.headers.get('retry-after') ?? '', 10) : Number.NaN;
+  const parts = [
+    `Anthropic Admin API error (HTTP ${status}${type ? ` ${type}` : ''})${hint}.`,
+    message ? message.slice(0, MAX_VENDOR_MESSAGE) : undefined,
+    Number.isFinite(retryAfter) ? `Retry after ${retryAfter}s.` : undefined,
+    requestId ? `(request_id: ${requestId})` : undefined,
+  ];
+  return new AdminApiError(parts.filter(Boolean).join(' '), status, requestId);
+}
+
+/** Reads a response body as text, cancelling the stream as soon as it exceeds maxBytes. */
+async function readBoundedText(res: Response, maxBytes: number): Promise<string> {
+  const tooLarge = () => new AdminApiError(`Anthropic Admin API response exceeded ${maxBytes} bytes; narrow the query with limit or a shorter time range.`);
+  const declared = Number.parseInt(res.headers.get('content-length') ?? '', 10);
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await res.body?.cancel().catch(() => undefined);
+    throw tooLarge();
+  }
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      throw tooLarge();
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString('utf8');
 }

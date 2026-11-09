@@ -1,3 +1,4 @@
+import { ADMIN_KEY_ENV } from '../config.js';
 import { redactText } from '../redact.js';
 
 const LEVELS = { debug: 0, info: 1, warn: 2, error: 3 } as const;
@@ -5,20 +6,23 @@ type LogLevel = keyof typeof LEVELS;
 
 function getConfiguredLevel(): LogLevel {
   const env = (process.env.LOG_LEVEL || 'info').toLowerCase();
-  return (env in LEVELS) ? env as LogLevel : 'info';
+  return env in LEVELS ? (env as LogLevel) : 'info';
 }
 
+/** Logs to stderr (stdout is the stdio transport). Every line is redacted, including the message itself. */
 function log(level: LogLevel, message: string, context?: unknown): void {
   if (LEVELS[level] < LEVELS[getConfiguredLevel()]) return;
-  const timestamp = new Date().toISOString();
-  const prefix = `${timestamp} [${level.toUpperCase()}]`;
-  let contextStr: string;
-  try {
-    contextStr = context === undefined ? '' : redactText(JSON.stringify(context) ?? '', [process.env.ANTHROPIC_ADMIN_ADMIN_KEY]);
-  } catch {
-    contextStr = String(context);
+  let line = `${new Date().toISOString()} [${level.toUpperCase()}] ${message}`;
+  if (context !== undefined) {
+    let contextStr: string;
+    try {
+      contextStr = JSON.stringify(context);
+    } catch {
+      contextStr = String(context);
+    }
+    line += ` ${contextStr}`;
   }
-  console.error(contextStr ? `${prefix} ${message} ${contextStr}` : `${prefix} ${message}`);
+  console.error(redactText(line, [process.env[ADMIN_KEY_ENV]?.trim()]));
 }
 
 export const logger = {

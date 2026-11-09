@@ -1,17 +1,31 @@
 import { createServer as createHttpServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { resolveCredentials, runWithCredentials } from './client.js';
-import { lockGatewayMode, MAX_BODY_BYTES, narrowTiers, parseAuthMode, TOOL_TIERS_HEADER, type AuthMode } from './config.js';
+import { validateAdminKey } from './auth.js';
+import { runWithCredentials } from './client.js';
+import { ADMIN_KEY_ENV, lockGatewayMode, MAX_BODY_BYTES, narrowTiers, parseAuthMode, TOOL_TIERS_HEADER, type AuthMode } from './config.js';
 import { verifyS2sHeader, S2S_HEADER } from './s2s-verify.js';
 import { createServer } from './server.js';
 import { getDefaultToolset, toolsetForTiers } from './tools/index.js';
 import type { AnthropicAdminCredentials } from './types.js';
 import { logger } from './utils/logger.js';
 
-export class StartupError extends Error {}
+/**
+ * HTTP transport. Fails closed:
+ * - refuses to start without a real CONDUIT_S2S_SECRET (>= 32 chars, not a
+ *   known placeholder, not a repeated pattern) unless MCP_ALLOW_INSECURE_DEV=1,
+ *   which binds 127.0.0.1 only;
+ * - AUTH_MODE=gateway takes the Admin key only from the per-request
+ *   X-Anthropic-Admin-Key header and never falls back to the process
+ *   environment (the process is locked to gateway mode once the server starts);
+ * - AUTH_MODE=env refuses to start without a real Admin key in ANTHROPIC_ADMIN_KEY;
+ * - X-Conduit-Tool-Tiers can only narrow ANTHROPIC_ADMIN_TOOL_TIERS for one request.
+ */
 
 const LOOPBACK_HOST = '127.0.0.1';
 export const MIN_S2S_SECRET_LENGTH = 32;
+
+/** Request header carrying the tenant's Admin key in gateway mode. Node lowercases incoming header names. */
+export const ADMIN_KEY_HEADER = 'x-anthropic-admin-key';
 
 const KNOWN_PLACEHOLDER_SECRETS = new Set([
   'replace-with-a-real-secret',
@@ -28,6 +42,10 @@ const KNOWN_PLACEHOLDER_SECRETS = new Set([
   'conduit-s2s-secret',
 ]);
 
+export class StartupError extends Error {}
+
+export type { AuthMode };
+
 export interface HttpConfig {
   s2sSecret: string;
   host: string;
@@ -36,6 +54,12 @@ export interface HttpConfig {
   allowedHosts: ReadonlySet<string> | null;
 }
 
+function isLoopbackHost(host: string): boolean {
+  const normalized = host.trim().toLowerCase().replace(/^\[(.+)\]$/, '$1');
+  return normalized === '127.0.0.1' || normalized === 'localhost' || normalized === '::1';
+}
+
+/** Placeholder, too short, or a short pattern repeated (e.g. "aaaa..." or "abcabc..."). */
 export function s2sSecretProblem(secret: string): string | null {
   if (KNOWN_PLACEHOLDER_SECRETS.has(secret.toLowerCase())) return 'is a known placeholder';
   if (/replace|changeme|change-me|placeholder|example|your-?secret/i.test(secret)) return 'looks like a placeholder';
@@ -48,12 +72,12 @@ export function s2sSecretProblem(secret: string): string | null {
 function parseAllowedHosts(raw: string | undefined): ReadonlySet<string> | null {
   const entries = (raw ?? '')
     .split(',')
-    .map((host) => host.trim().toLowerCase())
+    .map((h) => h.trim().toLowerCase())
     .filter(Boolean);
   return entries.length ? new Set(entries) : null;
 }
 
-/** Validates the environment for the HTTP transport. Throws StartupError; never logs the secret. */
+/** Validates the environment for the HTTP transport. Throws StartupError; never logs the secret or the key. */
 export function resolveHttpConfig(env: NodeJS.ProcessEnv = process.env): HttpConfig {
   let authMode: AuthMode;
   try {
@@ -71,16 +95,32 @@ export function resolveHttpConfig(env: NodeJS.ProcessEnv = process.env): HttpCon
 
   if (!secret) {
     if (env.MCP_ALLOW_INSECURE_DEV !== '1') {
-      throw new StartupError('Refusing to start HTTP server: CONDUIT_S2S_SECRET is empty. Set it to the gateway-provisioned secret (openssl rand -hex 32), or set MCP_ALLOW_INSECURE_DEV=1 for local development only.');
+      throw new StartupError(
+        'Refusing to start HTTP server: CONDUIT_S2S_SECRET is empty. Set it to the gateway-provisioned secret (openssl rand -hex 32), or set MCP_ALLOW_INSECURE_DEV=1 for local development only.'
+      );
     }
+    if (configuredHost && !isLoopbackHost(configuredHost)) {
+      logger.error(`MCP_HTTP_HOST=${configuredHost} ignored: MCP_ALLOW_INSECURE_DEV=1 without CONDUIT_S2S_SECRET binds ${LOOPBACK_HOST} only.`);
+    }
+    logger.error(
+      'SECURITY WARNING: starting HTTP WITHOUT service-to-service authentication (MCP_ALLOW_INSECURE_DEV=1). Local development only; bound to 127.0.0.1.'
+    );
     host = LOOPBACK_HOST;
   } else {
     const problem = s2sSecretProblem(secret);
-    if (problem) throw new StartupError(`Refusing to start HTTP server: CONDUIT_S2S_SECRET ${problem}. Generate one with \`openssl rand -hex 32\`.`);
+    if (problem) {
+      throw new StartupError(`Refusing to start HTTP server: CONDUIT_S2S_SECRET ${problem}. Generate one with \`openssl rand -hex 32\`.`);
+    }
   }
 
-  if (authMode === 'env' && !(env.ANTHROPIC_ADMIN_ADMIN_KEY ?? '').trim()) {
-    throw new StartupError('AUTH_MODE=env requires ANTHROPIC_ADMIN_ADMIN_KEY.');
+  if (authMode === 'env') {
+    const key = (env[ADMIN_KEY_ENV] ?? '').trim();
+    if (!key) throw new StartupError(`AUTH_MODE=env requires ${ADMIN_KEY_ENV}.`);
+    try {
+      validateAdminKey(key);
+    } catch (err) {
+      throw new StartupError(`Refusing to start: ${ADMIN_KEY_ENV} is not usable. ${(err as Error).message}`);
+    }
   }
 
   return { s2sSecret: secret, host, port, authMode, allowedHosts: parseAllowedHosts(env.MCP_ALLOWED_HOSTS) };
@@ -125,14 +165,13 @@ async function readJsonBody(req: IncomingMessage): Promise<unknown> {
   return text ? JSON.parse(text) : undefined;
 }
 
-function gatewayCredentials(req: IncomingMessage): { creds?: AnthropicAdminCredentials; status?: number; error?: string } {
-  const adminKey = headerValue(req.headers['x-anthropic-admin-key']);
-  if (!adminKey) {
-    return { status: 401, error: 'Unauthorized: missing required gateway header X-Anthropic-Admin-Key.' };
-  }
-  return { creds: { adminKey } };
+/** Gateway mode: the Admin key comes only from this request's header. Prefix validation happens per tool call, as a clear tool error. */
+function gatewayCredentials(req: IncomingMessage): AnthropicAdminCredentials | undefined {
+  const adminKey = headerValue(req.headers[ADMIN_KEY_HEADER]);
+  return adminKey ? { adminKey } : undefined;
 }
 
+/** Raw tier header if present (even empty, which narrows to no tools); undefined if absent. */
 function tierHeader(req: IncomingMessage): string | undefined {
   const raw = req.headers[TOOL_TIERS_HEADER];
   if (raw === undefined) return undefined;
@@ -145,7 +184,9 @@ export async function startHttpServer(config: HttpConfig = resolveHttpConfig()):
 
   const httpServer = createHttpServer(async (req, res) => {
     const pathname = new URL(req.url || '/', 'http://localhost').pathname;
+
     if (pathname === '/health') {
+      // Liveness only: unauthenticated, reads no credentials.
       sendJson(res, 200, { status: 'ok', transport: 'http', mode: config.authMode, timestamp: new Date().toISOString() });
       return;
     }
@@ -181,6 +222,9 @@ export async function startHttpServer(config: HttpConfig = resolveHttpConfig()):
     }
 
     const handle = async () => {
+      // Must stay stateless (no session id, JSON responses): the tool call has
+      // to finish inside this request's credential context. A stateful/SSE
+      // transport could serve later messages under a stale tenant context.
       const requested = tierHeader(req);
       const tiers = narrowTiers(toolset.tiers, requested);
       if (requested !== undefined && tiers.size < toolset.tiers.size) {
@@ -198,16 +242,15 @@ export async function startHttpServer(config: HttpConfig = resolveHttpConfig()):
 
     try {
       if (config.authMode === 'gateway') {
-        const { creds, status, error } = gatewayCredentials(req);
+        const creds = gatewayCredentials(req);
         if (!creds) {
-          sendJson(res, status ?? 401, { error });
+          sendJson(res, 401, { error: 'Unauthorized: missing required gateway header X-Anthropic-Admin-Key.' });
           return;
         }
         await runWithCredentials(creds, handle);
         return;
       }
-      await runWithCredentials(resolveCredentials(), handle);
-      return;
+      await handle();
     } catch (err) {
       logger.error('Unhandled MCP request error', { errorType: err instanceof Error ? err.constructor.name : typeof err });
       sendJson(res, 500, { jsonrpc: '2.0', error: { code: -32603, message: 'Internal error' }, id: null });
@@ -232,14 +275,17 @@ export async function startHttpServer(config: HttpConfig = resolveHttpConfig()):
   return httpServer;
 }
 
+// Vitest imports this module to call startHttpServer; skip the CLI entrypoint there.
 if (process.env.VITEST !== 'true') {
   if (process.env.MCP_TRANSPORT === 'http') {
     try {
-      startHttpServer(resolveHttpConfig()).catch((error: unknown) => {
-        logger.error(error instanceof Error ? error.message : String(error));
+      const config = resolveHttpConfig();
+      getDefaultToolset();
+      startHttpServer(config).catch((error: unknown) => {
+        logger.error('Fatal startup error', { error: error instanceof Error ? error.message : String(error) });
         process.exit(1);
       });
-    } catch (error: unknown) {
+    } catch (error) {
       logger.error(error instanceof Error ? error.message : String(error));
       process.exit(1);
     }

@@ -9,5 +9,6 @@ export type ToolArgs = Record<string, unknown>;
 export interface ToolDef {
   tier: ToolTier;
   tool: Tool;
+  /** Receives only the arguments declared in `tool.inputSchema.properties`. Returns a JSON-serializable value; output is redacted and truncated by the dispatcher. */
   handler: (args: ToolArgs, creds: AnthropicAdminCredentials) => Promise<unknown>;
 }
