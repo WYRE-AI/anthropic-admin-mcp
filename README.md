@@ -30,7 +30,9 @@ Every tool is a `GET` against the fixed host `https://api.anthropic.com`. Nothin
 
 The whole catalog is one table in [`src/tools/catalog.ts`](src/tools/catalog.ts).
 
-**Pagination.** List tools take the vendor's own parameters, either ID cursors (`after_id`, `before_id`, `limit`) or page tokens (`page`, `limit`), and return the vendor's `has_more`, `first_id`, `last_id`, and `next_page` unchanged. The server never pages automatically. `limit` is capped at the vendor maximum.
+**Pagination.** List tools take the vendor's own parameters, either ID cursors (`after_id`, `before_id`, `limit`) or page tokens (`page`, `limit`), and return the vendor's `has_more`, `first_id`, `last_id`, and `next_page` unchanged. The server never pages automatically. `limit` is capped at the vendor maximum; for the Messages usage report that maximum depends on `bucket_width` (1d: 31, 1h: 168, 1m: 1440), the cost report allows 31 daily buckets, and analytics allows 1000 rows.
+
+**Large pages.** When a list page is larger than `ANTHROPIC_ADMIN_MAX_RESPONSE_CHARS`, items are dropped from the end of `data` until it fits; every other top-level field (`has_more`, `next_page`, `first_id`, `last_id`) is kept, and the response adds `truncated: true`, `returned_items`, `total_items_in_page`, and a `truncation_hint`. The cursors still describe the full vendor page, so paging on skips the dropped items; repeat the request with a smaller `limit` to see them. Only output with no `data` array, or one too large even with an empty `data`, is cut as text.
 
 **Parameters.** Array filters are sent in bracket form (`group_by[]=model&models[]=x`). The compliance feed's `created_at_gt|gte|lt|lte` are sent as `created_at[gt]` etc. Path IDs are validated and percent-encoded.
 
@@ -66,7 +68,7 @@ All tools are tier `read`, and `read` is the default (`ANTHROPIC_ADMIN_TOOL_TIER
 | `CONDUIT_S2S_SECRET` | unset | Required for HTTP. 32+ characters, not a placeholder (`openssl rand -hex 32`). Never logged. |
 | `MCP_ALLOW_INSECURE_DEV` | unset | `1` = local development without S2S; binds 127.0.0.1 only. |
 | `ANTHROPIC_ADMIN_REQUEST_TIMEOUT_MS` | `30000` | Upstream request timeout (max 120000). |
-| `ANTHROPIC_ADMIN_MAX_RESPONSE_CHARS` | `60000` | Tool output cap (redacted first, then truncated). |
+| `ANTHROPIC_ADMIN_MAX_RESPONSE_CHARS` | `60000` | Tool output cap (redacted first, then measured; list pages shrink `data` and keep pagination fields). |
 | `ANTHROPIC_ADMIN_MAX_UPSTREAM_BYTES` | `4194304` (4 MiB) | Upstream body cap, enforced while streaming (max 128 MiB). |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error`. Logs go to stderr and are redacted. |
 

@@ -335,6 +335,41 @@ describe('arguments', () => {
     expect(calls.map((c) => c.url.searchParams.get('limit'))).toEqual(['1000', '5000']);
   });
 
+  it.each([
+    [{}, '31'],
+    [{ bucket_width: '1d' }, '31'],
+    [{ bucket_width: '1h' }, '168'],
+    [{ bucket_width: '1m' }, '1440'],
+  ])('caps the Messages usage report limit per bucket_width %j -> %s', async (bucket, expected) => {
+    const { calls } = mockAnthropic([always(() => jsonResponse({ data: [] }))]);
+    await getDefaultToolset().dispatch('anthropic_admin_usage_report_messages', { starting_at: T0, limit: 999_999, ...bucket });
+    expect(calls[0].url.searchParams.get('limit')).toBe(expected);
+  });
+
+  it('keeps a limit under the per-bucket cap unchanged', async () => {
+    const { calls } = mockAnthropic([always(() => jsonResponse({ data: [] }))]);
+    await getDefaultToolset().dispatch('anthropic_admin_usage_report_messages', { starting_at: T0, bucket_width: '1h', limit: 100 });
+    expect(calls[0].url.searchParams.get('limit')).toBe('100');
+  });
+
+  it('caps the cost report at 31 daily buckets and analytics at 1000 rows', async () => {
+    const { calls } = mockAnthropic([always(() => jsonResponse({ data: [] }))]);
+    const ts = getDefaultToolset();
+    await ts.dispatch('anthropic_admin_cost_report', { starting_at: T0, limit: 999_999 });
+    await ts.dispatch('anthropic_admin_analytics_usage', { starting_at: T0, time_bucket_width: '1m', ending_at: T1, limit: 999_999 });
+    await ts.dispatch('anthropic_admin_analytics_cost', { starting_at: T0, limit: 999_999 });
+    expect(calls.map((c) => c.url.searchParams.get('limit'))).toEqual(['31', '1000', '1000']);
+  });
+
+  it('documents the per-bucket maxima in the Messages usage report limit description', () => {
+    const tool = getDefaultToolset().tools.find((t) => t.name === 'anthropic_admin_usage_report_messages')!;
+    const limit = (tool.inputSchema.properties as Record<string, { description: string }>).limit;
+    expect(limit.description).toMatch(/1d: 31/);
+    expect(limit.description).toMatch(/1h: 168/);
+    expect(limit.description).toMatch(/1m: 1440/);
+    expect(limit.description).toMatch(/capped/);
+  });
+
   it('rejects out-of-enum and malformed values before calling upstream', async () => {
     const { calls } = mockAnthropic([always(() => jsonResponse({}))]);
     const ts = getDefaultToolset();
