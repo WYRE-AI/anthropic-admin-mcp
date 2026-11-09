@@ -1,0 +1,14 @@
+name: a path-traversal ID is rejected before any upstream call
+server:
+  command: node
+  args: [dist/index.js]
+  env:
+    ANTHROPIC_ADMIN_KEY: sk-ant-admin-eval-key-not-real-0000
+assert:
+  tool: anthropic_admin_user_get
+  args:
+    user_id: "../api_keys"
+  expect:
+    is_error: true
+    contains: ["user_id"]
+timeout: 30s
