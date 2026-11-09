@@ -8,6 +8,13 @@ Released versions are appended by semantic-release from Conventional Commits.
 
 ## [Unreleased]
 
+### Fixed
+
+- Oversized list pages no longer lose their pagination cursors. Output used to be cut at the character cap from the end, which dropped `has_more`, `next_page`, `first_id`, and `last_id` (the vendor sends them after `data`). Now items are dropped from the end of `data` until the page fits, every other top-level field is kept, and the response adds `truncated`, `returned_items`, `total_items_in_page`, and a `truncation_hint` to request a smaller `limit`. Text truncation is only the fallback when even an empty `data` does not fit. Redaction still runs before the size is measured.
+- `limit` on the Messages usage report is capped per `bucket_width` (1d: 31, 1h: 168, 1m: 1440) instead of a flat 1440, so a daily report no longer sends `limit=1440`. The cost report uses the same per-bucket cap (1d: 31). Tool descriptions state the per-bucket maxima, analytics' 1000-row limit, and the 24-hour range limit for 1m analytics buckets.
+
+## [1.0.0] - 2026-11-09
+
 ### Added
 
 - Read-only MCP server for the Anthropic Admin API (WYREAI-663): stdio and stateless streamable HTTP (Conduit gateway) transports.
