@@ -80,6 +80,28 @@ describe('JWT redaction', () => {
     for (const part of [JWT_HEADER, JWT_PAYLOAD, JWT_SIGNATURE]) expect(out).not.toContain(part);
   });
 
+  const API_KEY = `sk-ant-api03-${'C'.repeat(80)}AA`;
+  it.each([
+    ['a full key', `${API_KEY}${JWT}`],
+    ['a bare "sk-ant-"', `sk-ant-${JWT}`],
+    ['"sk-ant-" after other text', `see:sk-ant-${JWT}`],
+    ['a key and a dash', `${FULL_KEY}-${JWT}`],
+    ['"Bearer" and a key', `Bearer ${FULL_KEY}${JWT}`],
+  ])('fully redacts a JWT glued after %s', (_why, text) => {
+    const out = redactText(text);
+    for (const part of [JWT_HEADER, JWT_PAYLOAD, JWT_SIGNATURE, 'C'.repeat(20), 'A'.repeat(20)]) expect(out).not.toContain(part);
+  });
+
+  it('redacts a second Bearer token that ends the first one', () => {
+    const second = `eyJ${'z'.repeat(8)}`;
+    expect(redactText(`Bearer ${FULL_KEY}+${'C'.repeat(24)}.Bearer -${second}`)).not.toContain(second);
+  });
+
+  it('redacts a whole key whose characters happen to contain a JWT start', () => {
+    const key = `sk-ant-api03-${'D'.repeat(40)}eyJ${'E'.repeat(40)}`;
+    expect(redactText(`${key}.${'f'.repeat(8)}.${'g'.repeat(8)}`)).toBe(REDACTED);
+  });
+
   it.each([
     'eyJabc.def.ghi',
     `eyJ${'a'.repeat(8)}.${'b'.repeat(8)}.${'c'.repeat(7)}`,
@@ -88,6 +110,43 @@ describe('JWT redaction', () => {
     'Ordinary text. With sentences, keyJar words, and a.b.c dotted names.',
   ])('leaves non-JWT text untouched: %s', (text) => {
     expect(redactText(text)).toBe(text);
+  });
+});
+
+/**
+ * The regex passes redaction used before the linear scans, applied in their old order. Fine on the
+ * short inputs below; on long hostile runs they are quadratic or overflow the regex stack.
+ */
+const regexRedact = (text: string) =>
+  [/sk-ant-[A-Za-z0-9_-]{20,}/g, /\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi, /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g].reduce(
+    (out, pattern) => out.replace(pattern, REDACTED),
+    text,
+  );
+
+describe('redaction never hides less than the regex passes did', () => {
+  const pieces = [FULL_KEY, 'sk-ant-', 'api03-', 'C'.repeat(24), JWT, JWT_HEADER, JWT_PAYLOAD, JWT_SIGNATURE, `eyJ${'z'.repeat(8)}`];
+  const glue = ['', '', '.', '-', '_', '+', ' ', 'eyJ', 'Bearer ', 'BEARER  ', 'bearer\t', ' ', 'x', '==', ':', '/', '"'];
+
+  /** Deterministic PRNG (mulberry32) so a failure reproduces. */
+  let seed = 0x5eed;
+  const random = () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
+  };
+  const pick = <T>(list: readonly T[]) => list[Math.floor(random() * list.length)];
+
+  it('hides every alphanumeric run the regex passes hid, over 5000 random gluings', () => {
+    for (let run = 0; run < 5000; run++) {
+      let text = '';
+      for (let n = 1 + Math.floor(random() * 6); n > 0; n--) text += pick(glue) + pick(pieces);
+      const before = regexRedact(text);
+      const after = redactText(text);
+      for (const word of text.match(/[A-Za-z0-9]{6,}/g) ?? []) {
+        if (!before.includes(word)) expect(after, text).not.toContain(word);
+      }
+    }
   });
 });
 
@@ -127,6 +186,7 @@ describe('redaction runs in linear time on hostile input', () => {
     ['dotted JWT near-misses', fill('eyJabcdefgh.abc.')],
     ['"sk-ant-" near-misses', fill('sk-ant-abcdefghij ')],
     ['"Bearer" then whitespace', (n: number) => `Bearer${' '.repeat(n - 7)}!`],
+    ['"bearer" repeated', fill('bearer')],
   ])('redactText leaves %s unchanged', (_why, make) => {
     const out = expectLinear(make, (text) => redactText(text) === text);
     expect(out).toBe(true);

@@ -35,6 +35,9 @@ export function redactValue(value: unknown, depth = 0): unknown {
   return value;
 }
 
+/** A half-open range [start, end) of the text to replace with REDACTED. */
+type Span = [start: number, end: number];
+
 const DOT = 0x2e;
 
 /** Base64url characters [A-Za-z0-9_-]: what Anthropic keys and JWT segments are made of. */
@@ -53,20 +56,15 @@ const MIN_KEY_BODY = 20;
  * and the next search starts past them. An "sk-ant-" inside that run has fewer
  * characters after it, so it can only match when the outer one already did.
  */
-function redactAnthropicKeys(text: string): string {
-  const out: string[] = [];
-  let copied = 0; // text[0, copied) is already in `out`
+function anthropicKeySpans(text: string): Span[] {
+  const spans: Span[] = [];
   for (let at = text.indexOf(KEY_PREFIX); at >= 0; ) {
     let end = at + KEY_PREFIX.length;
     while (end < text.length && isKeyChar(text.charCodeAt(end))) end++;
-    if (end - at - KEY_PREFIX.length >= MIN_KEY_BODY) {
-      out.push(text.slice(copied, at), REDACTED);
-      copied = end;
-    }
+    if (end - at - KEY_PREFIX.length >= MIN_KEY_BODY) spans.push([at, end]);
     at = text.indexOf(KEY_PREFIX, end);
   }
-  out.push(text.slice(copied));
-  return out.join('');
+  return spans;
 }
 
 /** Index of the first "eyJ" inside text[from, to), or -1. Never looks past `to`. */
@@ -84,9 +82,9 @@ const MIN_JWT_SEGMENT = 8;
  * segments of key characters, each at least 8 long, the first counted from an
  * "eyJ" (base64 of '{"'). The text before that "eyJ" is kept.
  *
- * Every segment holding such an "eyJ" is a candidate start, and overlapping
- * matches merge into one redaction, so a JWT glued onto the end of another
- * (or following an "eyJ..." segment) is still covered in full.
+ * Every segment holding such an "eyJ" is a candidate start, so a JWT glued
+ * onto the end of another (or following an "eyJ..." segment) is covered in
+ * full; the overlapping spans merge into one redaction.
  *
  * O(n): each maximal run of [A-Za-z0-9_.-] is scanned once to record its
  * segment bounds, then each segment is searched for "eyJ" once, within itself
@@ -94,10 +92,9 @@ const MIN_JWT_SEGMENT = 8;
  * from every "eyJ" of a long run, which is quadratic on "-eyJ" repeated, and
  * its unbounded repeats overflow the regex stack on multi-megabyte runs.
  */
-function redactJwts(text: string): string {
+function jwtSpans(text: string): Span[] {
   const isTokenChar = (c: number) => isKeyChar(c) || c === DOT;
-  const out: string[] = [];
-  let copied = 0; // text[0, copied) is already in `out`
+  const spans: Span[] = [];
   let i = 0;
   while (i < text.length) {
     if (!isTokenChar(text.charCodeAt(i))) {
@@ -117,34 +114,86 @@ function redactJwts(text: string): string {
     starts.push(start);
     ends.push(i);
 
-    let from = 0; // start of the pending redaction
-    let through = -1; // its last segment; -1 when nothing is pending
-    const flush = () => {
-      if (through < 0) return;
-      out.push(text.slice(copied, from), REDACTED);
-      copied = ends[through];
-    };
     for (let k = 0; k + 2 < starts.length; k++) {
       if (ends[k + 1] - starts[k + 1] < MIN_JWT_SEGMENT || ends[k + 2] - starts[k + 2] < MIN_JWT_SEGMENT) continue;
       const at = findEyJ(text, starts[k], ends[k]);
-      if (at < 0 || ends[k] - at < 'eyJ'.length + MIN_JWT_SEGMENT) continue;
-      if (k > through) {
-        flush();
-        from = at;
-      }
-      through = k + 2;
+      if (at >= 0 && ends[k] - at >= 'eyJ'.length + MIN_JWT_SEGMENT) spans.push([at, ends[k + 2]]);
     }
-    flush();
+  }
+  return spans;
+}
+
+/** \s of a JavaScript regex, tested one character at a time. */
+function isSpace(c: number): boolean {
+  return c === 0x20 || (c >= 0x09 && c <= 0x0d) || (c > 0x7f && /\s/.test(String.fromCharCode(c)));
+}
+
+/** [A-Za-z0-9._~+/-]: the token68 characters of an Authorization header, without the trailing "=". */
+function isBearerChar(c: number): boolean {
+  return isKeyChar(c) || c === DOT || c === 0x7e || c === 0x2b || c === 0x2f;
+}
+
+const EQUALS = 0x3d;
+
+/** Regex word characters [A-Za-z0-9_], for \b. */
+function isWordChar(c: number): boolean {
+  return isKeyChar(c) && c !== 0x2d;
+}
+
+/**
+ * Bearer credentials: "Bearer" (any case) at the start of a word, whitespace,
+ * then a token of [A-Za-z0-9._~+/-] and any trailing "=". Finds every match
+ * of the regex \bBearer\s+[A-Za-z0-9._~+/-]+=* with the i flag, without its
+ * unbounded repeats.
+ *
+ * The search for the next "bearer" resumes at the token, not after it: a
+ * "Bearer" ending the token (as in "Bearer sk-ant-....Bearer <jwt>") starts a
+ * match of its own, which the key or JWT spans could otherwise leave short.
+ *
+ * Linear: the search only moves forward, and the whitespace and token loops
+ * of successive matches read disjoint text, since a "bearer" inside a token
+ * can only be followed by whitespace at that token's end.
+ */
+function bearerSpans(text: string): Span[] {
+  const spans: Span[] = [];
+  const bearer = /bearer/gi;
+  for (let match = bearer.exec(text); match; match = bearer.exec(text)) {
+    const at = match.index;
+    if (at > 0 && isWordChar(text.charCodeAt(at - 1))) continue;
+    let end = bearer.lastIndex;
+    while (end < text.length && isSpace(text.charCodeAt(end))) end++;
+    if (end === bearer.lastIndex) continue;
+    const tokenStart = end;
+    while (end < text.length && isBearerChar(text.charCodeAt(end))) end++;
+    if (end > tokenStart) {
+      while (end < text.length && text.charCodeAt(end) === EQUALS) end++;
+      spans.push([at, end]);
+    }
+    bearer.lastIndex = tokenStart;
+  }
+  return spans;
+}
+
+/**
+ * Replaces each span with one REDACTED, merging spans that overlap or touch.
+ * Every detector reports spans on the same text, so what one of them finds
+ * never hides a secret from another: a JWT glued after an "sk-ant-" key is
+ * redacted in full even though the key's span also covers the JWT header.
+ */
+function replaceSpans(text: string, spans: Span[]): string {
+  spans.sort((a, b) => a[0] - b[0]);
+  const out: string[] = [];
+  let copied = 0; // text[0, copied) is already in `out`
+  for (let i = 0; i < spans.length; ) {
+    const start = spans[i][0];
+    let end = spans[i][1];
+    for (i++; i < spans.length && spans[i][0] <= end; i++) end = Math.max(end, spans[i][1]);
+    out.push(text.slice(copied, start), REDACTED);
+    copied = end;
   }
   out.push(text.slice(copied));
   return out.join('');
 }
-
-/**
- * Linear: each attempt starts at a distinct "Bearer", and the whitespace and
- * token characters it scans end before the next "Bearer" can start.
- */
-const BEARER_PATTERN = /\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi;
 
 /** Pattern-based redaction plus exact removal of any secrets known for this request. */
 export function redactText(text: string, knownSecrets: readonly (string | undefined)[] = []): string {
@@ -152,8 +201,7 @@ export function redactText(text: string, knownSecrets: readonly (string | undefi
   for (const secret of knownSecrets) {
     if (secret && secret.length >= 4) out = out.split(secret).join(REDACTED);
   }
-  out = redactAnthropicKeys(out).replace(BEARER_PATTERN, REDACTED);
-  return redactJwts(out);
+  return replaceSpans(out, [...anthropicKeySpans(out), ...bearerSpans(out), ...jwtSpans(out)]);
 }
 
 export function truncate(text: string, maxChars: number): string {
