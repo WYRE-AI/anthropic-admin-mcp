@@ -1,0 +1,12 @@
+title = "anthropic-admin-mcp gitleaks config"
+
+[extend]
+useDefault = true
+
+# Exact fake values used by the test suite and the stdio smoke script.
+[[allowlists]]
+description = "Exact test fixtures"
+regexTarget = "secret"
+regexes = [
+  '''^sk-ant-admin-test-key-not-real-1234567890$''',
+]

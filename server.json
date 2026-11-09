@@ -1,0 +1,79 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.asachs01/anthropic-admin-mcp",
+  "title": "Anthropic Admin",
+  "description": "Read-only Model Context Protocol server for the Anthropic Admin API.",
+  "repository": {
+    "url": "https://github.com/asachs01/anthropic-admin-mcp",
+    "source": "https://github.com/asachs01/anthropic-admin-mcp"
+  },
+  "version": "0.0.0",
+  "websiteUrl": "https://github.com/asachs01/anthropic-admin-mcp",
+  "packages": [
+    {
+      "registryType": "oci",
+      "identifier": "ghcr.io/asachs01/anthropic-admin-mcp:0.0.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "ANTHROPIC_ADMIN_ADMIN_KEY",
+          "description": "Anthropic Admin API key. Admin keys start with sk-ant-admin.",
+          "isRequired": true,
+          "isSecret": true,
+          "format": "string"
+        },
+        {
+          "name": "ANTHROPIC_ADMIN_TOOL_TIERS",
+          "description": "Enabled tool tiers. This read-only server currently supports read.",
+          "isRequired": false,
+          "default": "read",
+          "format": "string"
+        },
+        {
+          "name": "MCP_TRANSPORT",
+          "description": "Transport: stdio or http.",
+          "isRequired": false,
+          "default": "stdio",
+          "format": "string"
+        },
+        {
+          "name": "AUTH_MODE",
+          "description": "Credential source: env or gateway.",
+          "isRequired": false,
+          "default": "env",
+          "format": "string"
+        },
+        {
+          "name": "MCP_HTTP_HOST",
+          "description": "HTTP bind host.",
+          "isRequired": false,
+          "default": "127.0.0.1",
+          "format": "string"
+        },
+        {
+          "name": "MCP_HTTP_PORT",
+          "description": "HTTP bind port.",
+          "isRequired": false,
+          "default": "8080",
+          "format": "string"
+        },
+        {
+          "name": "CONDUIT_S2S_SECRET",
+          "description": "Gateway service-to-service secret. Required by the container.",
+          "isRequired": false,
+          "isSecret": true,
+          "format": "string"
+        },
+        {
+          "name": "LOG_LEVEL",
+          "description": "Log verbosity: debug, info, warn, error.",
+          "isRequired": false,
+          "default": "info",
+          "format": "string"
+        }
+      ]
+    }
+  ]
+}
