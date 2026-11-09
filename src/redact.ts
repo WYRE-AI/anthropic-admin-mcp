@@ -55,8 +55,53 @@ export function truncate(text: string, maxChars: number): string {
   return `${text.slice(0, maxChars)}\n\n[truncated: ${omitted} more characters omitted. Narrow the query with limit, page/after_id, or a shorter time range.]`;
 }
 
-/** Serializes, redacts, then truncates. The single exit path for tool output. */
+type Page = Record<string, unknown> & { data: unknown[] };
+
+function isPage(value: unknown): value is Page {
+  return !!value && typeof value === 'object' && !Array.isArray(value) && Array.isArray((value as Page).data);
+}
+
+/**
+ * Fits a list page under the cap by dropping `data` items from the end while
+ * keeping every other top-level field (has_more, next_page, first_id,
+ * last_id), so the model can still page. Returns undefined when even an
+ * empty `data` does not fit.
+ */
+function shrinkPage(page: Page, maxChars: number, render: (v: unknown) => string): string | undefined {
+  const total = page.data.length;
+  const build = (n: number) =>
+    render({
+      ...page,
+      data: page.data.slice(0, n),
+      truncated: true,
+      returned_items: n,
+      total_items_in_page: total,
+      truncation_hint:
+        `Only the first ${n} of ${total} items in this page fit in the response. Paging on with these cursors skips the rest: ` +
+        `to see them, repeat this request with a smaller limit (at most ${Math.max(n, 1)}).`,
+    });
+  if (build(0).length > maxChars) return undefined;
+  // Output length only grows with n, so binary-search the largest n that fits.
+  let lo = 0;
+  let hi = total - 1;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (build(mid).length <= maxChars) lo = mid;
+    else hi = mid - 1;
+  }
+  return build(lo);
+}
+
+/**
+ * Serializes, redacts, then fits the cap. The single exit path for tool
+ * output. Length is measured on the redacted text. An oversized list page is
+ * shrunk structurally (pagination fields kept); anything else is cut as text.
+ */
 export function renderSafe(value: unknown, maxChars: number, knownSecrets: readonly (string | undefined)[] = []): string {
-  const text = typeof value === 'string' ? value : (JSON.stringify(redactValue(value)) ?? 'null');
-  return truncate(redactText(text, knownSecrets), maxChars);
+  if (typeof value === 'string') return truncate(redactText(value, knownSecrets), maxChars);
+  const render = (v: unknown) => redactText(JSON.stringify(v) ?? 'null', knownSecrets);
+  const redacted = redactValue(value);
+  const text = render(redacted);
+  if (text.length <= maxChars) return text;
+  return (isPage(redacted) && shrinkPage(redacted, maxChars, render)) || truncate(text, maxChars);
 }
