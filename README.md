@@ -116,4 +116,4 @@ Tests mock `fetch`; nothing calls an Anthropic host. `npm run smoke` starts the 
 
 ## License
 
-[MIT](LICENSE)
+[Apache-2.0](LICENSE)
