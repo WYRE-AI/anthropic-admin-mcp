@@ -17,6 +17,8 @@ Released versions are appended by semantic-release from Conventional Commits.
 
 ### Security
 
+
+- Bump vite to 7.3.8 (via lockfile refresh) to fix CVE-2026-140097 / GHSA-p4f5-76q4-ffq7 in the dev server (WYREAI-2194).
 - Text redaction is linear in its input. The JWT regex retried from every `eyJ` of a long token run, so 1M characters of `-eyJ` repeated took about 300 s to redact (one tool response or log line could stall the event loop). JWT, `sk-ant-` key, and `Bearer` detection are now single forward scans with no unbounded regex repeats, and they take about 10 to 45 ms on 4M-character hostile inputs and about 1.3 s at most on 32M-character ones. The old `sk-ant-` and JWT regexes also threw `RangeError` (regex stack overflow) on runs of about 8M characters; the scans do not.
 - A JWT glued directly after an `sk-ant-` run (`sk-ant-<jwt>`, `<key><jwt>`, `<key>-<jwt>`) is now redacted in full. The key pass ran first and took the JWT header as part of the key, so the JWT pass no longer saw an `eyJ` and left `[REDACTED].<payload>.<signature>`. The key, `Bearer`, and JWT detectors now each report ranges of the same text and overlapping ranges merge into one redaction, so no detector's match can hide a secret from another.
 - JWTs glued together (`<jwt><jwt>`), or following another `eyJ...` segment, are now redacted in full; the regex left the second token's payload and signature visible. A JWT glued to the end of other text is redacted from its `eyJ`, and the text before it is kept.
