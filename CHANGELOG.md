@@ -24,6 +24,10 @@ Released versions are appended by semantic-release from Conventional Commits.
 - JWTs glued together (`<jwt><jwt>`), or following another `eyJ...` segment, are now redacted in full; the regex left the second token's payload and signature visible. A JWT glued to the end of other text is redacted from its `eyJ`, and the text before it is kept.
 - Page shrinking redacts the page fields and each item once, then only joins redacted slices, instead of redacting the whole page again at each binary-search step.
 
+### Changed
+
+- Release images are now signed with cosign keyless signing (Sigstore, GitHub OIDC), by digest. The release workflow pin moves to `WYRE-AI/reusable-workflows@4c8ca03`, and the caller grants `actions: read` where it was missing. See "Verifying the image" in the README.
+
 ## [1.0.0] - 2026-11-09
 
 ### Added
